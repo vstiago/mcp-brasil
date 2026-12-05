@@ -84,10 +84,11 @@ class MalhaMetadados(BaseModel):
 
 
 class CnaeSubclasse(BaseModel):
-    """Subclasse CNAE com hierarquia completa."""
+    """Registro CNAE (seção, divisão, grupo, classe ou subclasse) com hierarquia."""
 
     id: str
     descricao: str
+    nivel: str = "subclasse"
     classe_id: str = ""
     classe_descricao: str = ""
     grupo_id: str = ""
@@ -97,6 +98,7 @@ class CnaeSubclasse(BaseModel):
     secao_id: str = ""
     secao_descricao: str = ""
     atividades: list[str] = Field(default_factory=list)
+    observacoes: list[str] = Field(default_factory=list)
 
 
 class CnaeSecao(BaseModel):

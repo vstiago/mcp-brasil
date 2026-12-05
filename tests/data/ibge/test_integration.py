@@ -107,3 +107,61 @@ class TestToolExecution:
             async with Client(mcp) as c:
                 result = await c.call_tool("buscar_cnae", {})
                 assert "Agricultura" in result.data
+
+    @pytest.mark.asyncio
+    async def test_buscar_cnae_divisao_and_classe_e2e(self) -> None:
+        import httpx
+        import respx
+
+        from mcp_brasil.data.ibge.constants import CNAE_URL
+
+        with respx.mock:
+            respx.get(f"{CNAE_URL}/divisoes/81").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "id": "81",
+                        "descricao": "SERVIÇOS PARA EDIFÍCIOS",
+                        "secao": {"id": "N", "descricao": "ATIVIDADES ADMINISTRATIVAS"},
+                    },
+                )
+            )
+            respx.get(f"{CNAE_URL}/classes/81222").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "id": "81222",
+                        "descricao": "IMUNIZAÇÃO E CONTROLE DE PRAGAS URBANAS",
+                        "grupo": {
+                            "id": "812",
+                            "descricao": "ATIVIDADES DE LIMPEZA",
+                            "divisao": {
+                                "id": "81",
+                                "descricao": "SERVIÇOS PARA EDIFÍCIOS",
+                                "secao": {
+                                    "id": "N",
+                                    "descricao": "ATIVIDADES ADMINISTRATIVAS",
+                                },
+                            },
+                        },
+                    },
+                )
+            )
+            respx.get(f"{CNAE_URL}/subclasses/9999999").mock(
+                return_value=httpx.Response(200, json=[])
+            )
+
+            async with Client(mcp) as c:
+                div_res = await c.call_tool("buscar_cnae", {"codigo": "81"})
+                assert "CNAE 81" in div_res.data
+                assert "Seção N" in div_res.data
+
+                cls_res = await c.call_tool("buscar_cnae", {"codigo": "8122-2"})
+                assert "CNAE 81222" in cls_res.data
+                assert "Grupo 812" in cls_res.data
+
+                empty_res = await c.call_tool("buscar_cnae", {"codigo": "9999999"})
+                assert "não encontrado" in empty_res.data
+
+                bad_res = await c.call_tool("buscar_cnae", {"codigo": "1234"})
+                assert "Formatos aceitos" in bad_res.data

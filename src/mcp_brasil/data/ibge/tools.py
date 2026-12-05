@@ -261,21 +261,32 @@ async def obter_malha(codigo: str, ctx: Context) -> str:
     return "\n".join(lines)
 
 
+_CNAE_NIVEL_LABELS: dict[str, str] = {
+    "secao": "Seção",
+    "divisao": "Divisão",
+    "grupo": "Grupo",
+    "classe": "Classe",
+    "subclasse": "Subclasse",
+}
+
+
 async def buscar_cnae(ctx: Context, codigo: str | None = None) -> str:
     """Busca informações da CNAE (Classificação Nacional de Atividades Econômicas).
 
-    Se um código é informado, retorna a hierarquia completa da subclasse
-    (seção → divisão → grupo → classe → subclasse) com lista de atividades.
+    Se um código é informado, consulta o nível correspondente da CNAE
+    (seção, divisão, grupo, classe ou subclasse) e retorna sua descrição,
+    hierarquia superior, atividades (para subclasses) e observações.
     Sem código, lista todas as 21 seções da CNAE.
 
     Útil para classificar empresas e entender atividades econômicas.
 
     Args:
-        codigo: Código CNAE da subclasse (ex: "6201501" para desenvolvimento
-                de software, "9430800" para defesa de direitos). Opcional.
+        codigo: Código CNAE em qualquer nível (aceita pontuação como ".", "-", "/"):
+                seção ("N"), divisão ("81"), grupo ("812"), classe ("8122-2" ou
+                "81222") ou subclasse ("6201501" ou "6201-5/01"). Opcional.
 
     Returns:
-        Hierarquia CNAE ou lista de seções.
+        Detalhes e hierarquia do código CNAE ou lista de seções.
     """
     if not codigo:
         await ctx.info("Listando seções CNAE...")
@@ -284,17 +295,49 @@ async def buscar_cnae(ctx: Context, codigo: str | None = None) -> str:
         return "**Seções CNAE (21 categorias)**\n\n" + markdown_table(["Seção", "Descrição"], rows)
 
     await ctx.info(f"Buscando CNAE {codigo}...")
-    cnae = await client.buscar_cnae_subclasse(codigo)
+    try:
+        cnae = await client.buscar_cnae(codigo)
+    except ValueError as exc:
+        msg = str(exc)
+        if "Formatos aceitos" not in msg:
+            return (
+                f"{msg} Formatos aceitos: seção (1 letra, ex.: 'N'), "
+                "divisão (2 dígitos, ex.: '81'), grupo (3 dígitos, ex.: '812'), "
+                "classe (5 dígitos, ex.: '8122-2' ou '81222') ou "
+                "subclasse (7 dígitos, ex.: '6201501' ou '6201-5/01')."
+            )
+        return msg
 
-    lines = [
-        f"**CNAE {cnae.id}** — {cnae.descricao.title()}",
-        "",
-        "**Hierarquia:**",
-        f"- Seção {cnae.secao_id}: {cnae.secao_descricao.title()}",
-        f"  - Divisão {cnae.divisao_id}: {cnae.divisao_descricao.title()}",
-        f"    - Grupo {cnae.grupo_id}: {cnae.grupo_descricao.title()}",
-        f"      - Classe {cnae.classe_id}: {cnae.classe_descricao.title()}",
-    ]
+    if cnae is None:
+        return (
+            f"CNAE '{codigo}' não encontrado. Verifique o código informado "
+            "(ex.: seção 'J', divisão '81', grupo '812', "
+            "classe '8122-2' ou subclasse '8122-2/00')."
+        )
+
+    nivel_label = _CNAE_NIVEL_LABELS.get(cnae.nivel, "")
+    header = (
+        f"**CNAE {cnae.id}** — {cnae.descricao.title()}"
+        if cnae.nivel == "subclasse" or not nivel_label
+        else f"**CNAE {cnae.id}** ({nivel_label}) — {cnae.descricao.title()}"
+    )
+    lines = [header]
+
+    hierarchy_lines: list[str] = []
+    for label, item_id, desc in (
+        ("Seção", cnae.secao_id, cnae.secao_descricao),
+        ("Divisão", cnae.divisao_id, cnae.divisao_descricao),
+        ("Grupo", cnae.grupo_id, cnae.grupo_descricao),
+        ("Classe", cnae.classe_id, cnae.classe_descricao),
+    ):
+        if item_id:
+            indent = "  " * len(hierarchy_lines)
+            hierarchy_lines.append(f"{indent}- {label} {item_id}: {desc.title()}")
+
+    if hierarchy_lines:
+        lines.append("")
+        lines.append("**Hierarquia:**")
+        lines.extend(hierarchy_lines)
 
     if cnae.atividades:
         lines.append("")
@@ -303,5 +346,23 @@ async def buscar_cnae(ctx: Context, codigo: str | None = None) -> str:
             lines.append(f"- {a.strip().title()}")
         if len(cnae.atividades) > 15:
             lines.append(f"... e mais {len(cnae.atividades) - 15} atividades.")
+
+    obs_lines: list[str] = []
+    for obs in cnae.observacoes:
+        for raw_line in obs.replace("\r\n", "\n").splitlines():
+            cleaned = raw_line.strip()
+            if cleaned.startswith("- "):
+                cleaned = cleaned[2:].strip()
+            if cleaned:
+                obs_lines.append(cleaned)
+
+    if obs_lines:
+        lines.append("")
+        lines.append("**Observações:**")
+        for obs_line in obs_lines[:5]:
+            text = obs_line if len(obs_line) <= 300 else f"{obs_line[:297].rstrip()}..."
+            lines.append(f"- {text}")
+        if len(obs_lines) > 5:
+            lines.append(f"... e mais {len(obs_lines) - 5} observações.")
 
     return "\n".join(lines)

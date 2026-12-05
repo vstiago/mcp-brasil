@@ -374,7 +374,7 @@ class TestBuscarCnae:
         )
         ctx = _mock_ctx()
         with patch(
-            f"{CLIENT_MODULE}.buscar_cnae_subclasse",
+            f"{CLIENT_MODULE}.buscar_cnae",
             new_callable=AsyncMock,
             return_value=mock_data,
         ):
@@ -394,9 +394,125 @@ class TestBuscarCnae:
         )
         ctx = _mock_ctx()
         with patch(
-            f"{CLIENT_MODULE}.buscar_cnae_subclasse",
+            f"{CLIENT_MODULE}.buscar_cnae",
             new_callable=AsyncMock,
             return_value=mock_data,
         ):
             result = await tools.buscar_cnae(ctx, codigo="9999999")
         assert "... e mais 5 atividades" in result
+
+    @pytest.mark.asyncio
+    async def test_divisao_formats_partial_hierarchy_and_observacoes(self) -> None:
+        mock_data = CnaeSubclasse(
+            id="81",
+            descricao="SERVIÇOS PARA EDIFÍCIOS E ATIVIDADES PAISAGÍSTICAS",
+            nivel="divisao",
+            secao_id="N",
+            secao_descricao="ATIVIDADES ADMINISTRATIVAS E SERVIÇOS COMPLEMENTARES",
+            observacoes=["Esta divisão compreende serviços de apoio."],
+        )
+        ctx = _mock_ctx()
+        with patch(
+            f"{CLIENT_MODULE}.buscar_cnae",
+            new_callable=AsyncMock,
+            return_value=mock_data,
+        ):
+            result = await tools.buscar_cnae(ctx, codigo="81")
+        assert "**CNAE 81** (Divisão)" in result
+        assert "- Seção N:" in result
+        assert "  - Divisão" not in result
+        assert "Grupo" not in result
+        assert "Classe" not in result
+        assert "**Observações:**" in result
+        assert "Esta divisão compreende serviços de apoio." in result
+
+    @pytest.mark.asyncio
+    async def test_secao_omits_hierarchy_section(self) -> None:
+        mock_data = CnaeSubclasse(
+            id="N",
+            descricao="ATIVIDADES ADMINISTRATIVAS E SERVIÇOS COMPLEMENTARES",
+            nivel="secao",
+            observacoes=["Parágrafo 1\r\n\r\nParágrafo 2"],
+        )
+        ctx = _mock_ctx()
+        with patch(
+            f"{CLIENT_MODULE}.buscar_cnae",
+            new_callable=AsyncMock,
+            return_value=mock_data,
+        ):
+            result = await tools.buscar_cnae(ctx, codigo="N")
+        assert "**CNAE N** (Seção)" in result
+        assert "**Hierarquia:**" not in result
+        assert "**Observações:**" in result
+        assert "- Parágrafo 1" in result
+        assert "- Parágrafo 2" in result
+
+    @pytest.mark.asyncio
+    async def test_classe_formats_hierarchy(self) -> None:
+        mock_data = CnaeSubclasse(
+            id="81222",
+            descricao="IMUNIZAÇÃO E CONTROLE DE PRAGAS URBANAS",
+            nivel="classe",
+            grupo_id="812",
+            grupo_descricao="ATIVIDADES DE LIMPEZA",
+            divisao_id="81",
+            divisao_descricao="SERVIÇOS PARA EDIFÍCIOS E ATIVIDADES PAISAGÍSTICAS",
+            secao_id="N",
+            secao_descricao="ATIVIDADES ADMINISTRATIVAS E SERVIÇOS COMPLEMENTARES",
+        )
+        ctx = _mock_ctx()
+        with patch(
+            f"{CLIENT_MODULE}.buscar_cnae",
+            new_callable=AsyncMock,
+            return_value=mock_data,
+        ):
+            result = await tools.buscar_cnae(ctx, codigo="8122-2")
+        assert "**CNAE 81222** (Classe)" in result
+        assert "- Seção N:" in result
+        assert "  - Divisão 81:" in result
+        assert "    - Grupo 812:" in result
+        assert "      - Classe" not in result
+
+    @pytest.mark.asyncio
+    async def test_observacoes_truncation(self) -> None:
+        mock_data = CnaeSubclasse(
+            id="N",
+            descricao="TESTE",
+            nivel="secao",
+            observacoes=["\n".join(f"- Linha {i}" for i in range(8))],
+        )
+        ctx = _mock_ctx()
+        with patch(
+            f"{CLIENT_MODULE}.buscar_cnae",
+            new_callable=AsyncMock,
+            return_value=mock_data,
+        ):
+            result = await tools.buscar_cnae(ctx, codigo="N")
+        assert "- Linha 0" in result
+        assert "- Linha 4" in result
+        assert "... e mais 3 observações." in result
+
+    @pytest.mark.asyncio
+    async def test_not_found_returns_clear_message(self) -> None:
+        ctx = _mock_ctx()
+        with patch(
+            f"{CLIENT_MODULE}.buscar_cnae",
+            new_callable=AsyncMock,
+            return_value=None,
+        ):
+            result = await tools.buscar_cnae(ctx, codigo="9999999")
+        assert "CNAE '9999999' não encontrado." in result
+        assert "divisão '81'" in result
+        assert "classe '8122-2'" in result
+
+    @pytest.mark.asyncio
+    async def test_invalid_code_returns_validation_message(self) -> None:
+        ctx = _mock_ctx()
+        with patch(
+            f"{CLIENT_MODULE}.buscar_cnae",
+            new_callable=AsyncMock,
+            side_effect=ValueError("Código CNAE inválido: '1234'."),
+        ):
+            result = await tools.buscar_cnae(ctx, codigo="1234")
+        assert "Código CNAE inválido: '1234'." in result
+        assert "Formatos aceitos:" in result

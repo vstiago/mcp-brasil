@@ -320,6 +320,216 @@ class TestBuscarMalhaMetadados:
 
 
 # ---------------------------------------------------------------------------
+# _normalizar_codigo_cnae
+# ---------------------------------------------------------------------------
+
+
+class TestNormalizarCodigoCnae:
+    def test_secao_single_letter(self) -> None:
+        assert client._normalizar_codigo_cnae("N") == ("secao", "N")
+        assert client._normalizar_codigo_cnae(" j ") == ("secao", "J")
+
+    def test_divisao_2_digits(self) -> None:
+        assert client._normalizar_codigo_cnae("81") == ("divisao", "81")
+
+    def test_grupo_3_digits(self) -> None:
+        assert client._normalizar_codigo_cnae("812") == ("grupo", "812")
+        assert client._normalizar_codigo_cnae("62.0") == ("grupo", "620")
+
+    def test_classe_5_digits_with_or_without_punctuation(self) -> None:
+        assert client._normalizar_codigo_cnae("81222") == ("classe", "81222")
+        assert client._normalizar_codigo_cnae("8122-2") == ("classe", "81222")
+        assert client._normalizar_codigo_cnae("81.22-2") == ("classe", "81222")
+
+    def test_subclasse_7_digits_with_or_without_punctuation(self) -> None:
+        assert client._normalizar_codigo_cnae("8122200") == ("subclasse", "8122200")
+        assert client._normalizar_codigo_cnae("8122-2/00") == ("subclasse", "8122200")
+        assert client._normalizar_codigo_cnae("81.22-2/00") == ("subclasse", "8122200")
+
+    @pytest.mark.parametrize("codigo", ["", "   ", "1", "1234", "123456", "12345678", "AB", "81a"])
+    def test_invalid_codes_raise_value_error(self, codigo: str) -> None:
+        with pytest.raises(ValueError, match="Formatos aceitos"):
+            client._normalizar_codigo_cnae(codigo)
+
+
+# ---------------------------------------------------------------------------
+# buscar_cnae
+# ---------------------------------------------------------------------------
+
+
+class TestBuscarCnae:
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_secao_n(self) -> None:
+        respx.get(f"{CNAE_URL}/secoes/N").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "id": "N",
+                    "descricao": "ATIVIDADES ADMINISTRATIVAS E SERVIÇOS COMPLEMENTARES",
+                    "observacoes": ["Esta seção compreende atividades de apoio."],
+                },
+            )
+        )
+        result = await client.buscar_cnae("N")
+        assert result is not None
+        assert result.nivel == "secao"
+        assert result.id == "N"
+        assert result.secao_id == ""
+        assert result.divisao_id == ""
+        assert result.observacoes == ["Esta seção compreende atividades de apoio."]
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_divisao_81(self) -> None:
+        respx.get(f"{CNAE_URL}/divisoes/81").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "id": "81",
+                    "descricao": "SERVIÇOS PARA EDIFÍCIOS E ATIVIDADES PAISAGÍSTICAS",
+                    "secao": {
+                        "id": "N",
+                        "descricao": "ATIVIDADES ADMINISTRATIVAS E SERVIÇOS COMPLEMENTARES",
+                    },
+                    "observacoes": ["Esta divisão compreende serviços de apoio."],
+                },
+            )
+        )
+        result = await client.buscar_cnae("81")
+        assert result is not None
+        assert result.nivel == "divisao"
+        assert result.id == "81"
+        assert result.secao_id == "N"
+        assert result.divisao_id == ""
+        assert result.grupo_id == ""
+        assert result.classe_id == ""
+        assert result.observacoes == ["Esta divisão compreende serviços de apoio."]
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_grupo_812(self) -> None:
+        respx.get(f"{CNAE_URL}/grupos/812").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "id": "812",
+                    "descricao": "ATIVIDADES DE LIMPEZA",
+                    "divisao": {
+                        "id": "81",
+                        "descricao": "SERVIÇOS PARA EDIFÍCIOS E ATIVIDADES PAISAGÍSTICAS",
+                        "secao": {
+                            "id": "N",
+                            "descricao": "ATIVIDADES ADMINISTRATIVAS E SERVIÇOS COMPLEMENTARES",
+                        },
+                    },
+                    "observacoes": [""],
+                },
+            )
+        )
+        result = await client.buscar_cnae("812")
+        assert result is not None
+        assert result.nivel == "grupo"
+        assert result.id == "812"
+        assert result.divisao_id == "81"
+        assert result.secao_id == "N"
+        assert result.grupo_id == ""
+        assert result.observacoes == []
+
+    @pytest.mark.asyncio
+    @respx.mock
+    @pytest.mark.parametrize("codigo", ["8122-2", "81.22-2"])
+    async def test_classe_formatted_codes(self, codigo: str) -> None:
+        respx.get(f"{CNAE_URL}/classes/81222").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "id": "81222",
+                    "descricao": "IMUNIZAÇÃO E CONTROLE DE PRAGAS URBANAS",
+                    "grupo": {
+                        "id": "812",
+                        "descricao": "ATIVIDADES DE LIMPEZA",
+                        "divisao": {
+                            "id": "81",
+                            "descricao": "SERVIÇOS PARA EDIFÍCIOS E ATIVIDADES PAISAGÍSTICAS",
+                            "secao": {
+                                "id": "N",
+                                "descricao": (
+                                    "ATIVIDADES ADMINISTRATIVAS E SERVIÇOS COMPLEMENTARES"
+                                ),
+                            },
+                        },
+                    },
+                    "observacoes": ["Esta classe compreende dedetização."],
+                },
+            )
+        )
+        result = await client.buscar_cnae(codigo)
+        assert result is not None
+        assert result.nivel == "classe"
+        assert result.id == "81222"
+        assert result.grupo_id == "812"
+        assert result.divisao_id == "81"
+        assert result.secao_id == "N"
+        assert result.classe_id == ""
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_subclasse_8122_2_00(self) -> None:
+        respx.get(f"{CNAE_URL}/subclasses/8122200").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "id": "8122200",
+                    "descricao": "IMUNIZAÇÃO E CONTROLE DE PRAGAS URBANAS",
+                    "atividades": ["DEDETIZAÇÃO; SERVIÇO DE", "DESRATIZAÇÃO; SERVIÇO DE"],
+                    "observacoes": ["Esta subclasse compreende dedetização."],
+                    "classe": {
+                        "id": "81222",
+                        "descricao": "IMUNIZAÇÃO E CONTROLE DE PRAGAS URBANAS",
+                        "grupo": {
+                            "id": "812",
+                            "descricao": "ATIVIDADES DE LIMPEZA",
+                            "divisao": {
+                                "id": "81",
+                                "descricao": "SERVIÇOS PARA EDIFÍCIOS E ATIVIDADES PAISAGÍSTICAS",
+                                "secao": {
+                                    "id": "N",
+                                    "descricao": (
+                                        "ATIVIDADES ADMINISTRATIVAS E SERVIÇOS COMPLEMENTARES"
+                                    ),
+                                },
+                            },
+                        },
+                    },
+                },
+            )
+        )
+        result = await client.buscar_cnae("8122-2/00")
+        assert result is not None
+        assert result.nivel == "subclasse"
+        assert result.id == "8122200"
+        assert result.classe_id == "81222"
+        assert result.grupo_id == "812"
+        assert result.divisao_id == "81"
+        assert result.secao_id == "N"
+        assert len(result.atividades) == 2
+        assert result.observacoes == ["Esta subclasse compreende dedetização."]
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_empty_list_response_returns_none(self) -> None:
+        respx.get(f"{CNAE_URL}/subclasses/9999999").mock(return_value=httpx.Response(200, json=[]))
+        result = await client.buscar_cnae("9999999")
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_malformed_code_raises_value_error(self) -> None:
+        with pytest.raises(ValueError, match="Código CNAE inválido"):
+            await client.buscar_cnae("1234")
+
+
+# ---------------------------------------------------------------------------
 # buscar_cnae_subclasse
 # ---------------------------------------------------------------------------
 
@@ -355,10 +565,41 @@ class TestBuscarCnaeSubclasse:
             )
         )
         result = await client.buscar_cnae_subclasse("6201501")
+        assert result is not None
+        assert result.nivel == "subclasse"
         assert result.id == "6201-5/01"
         assert result.secao_id == "J"
         assert result.divisao_id == "62"
         assert len(result.atividades) == 2
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_normalizes_punctuation(self) -> None:
+        route = respx.get(f"{CNAE_URL}/subclasses/6201501").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "id": "6201501",
+                    "descricao": "DESENVOLVIMENTO DE PROGRAMAS",
+                },
+            )
+        )
+        result = await client.buscar_cnae_subclasse("6201-5/01")
+        assert route.called
+        assert result is not None
+        assert result.id == "6201501"
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_empty_list_returns_none(self) -> None:
+        respx.get(f"{CNAE_URL}/subclasses/81").mock(return_value=httpx.Response(200, json=[]))
+        result = await client.buscar_cnae_subclasse("81")
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_empty_string_returns_none(self) -> None:
+        result = await client.buscar_cnae_subclasse("")
+        assert result is None
 
 
 # ---------------------------------------------------------------------------

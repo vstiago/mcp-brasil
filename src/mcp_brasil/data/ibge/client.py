@@ -14,6 +14,7 @@ Endpoints:
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from mcp_brasil._shared.http_client import http_get
@@ -208,34 +209,151 @@ async def buscar_malha_metadados(codigo: str) -> MalhaMetadados:
     )
 
 
-async def buscar_cnae_subclasse(codigo: str) -> CnaeSubclasse:
+_CNAE_ENDPOINTS: dict[str, str] = {
+    "secao": "secoes",
+    "divisao": "divisoes",
+    "grupo": "grupos",
+    "classe": "classes",
+    "subclasse": "subclasses",
+}
+
+_CNAE_NIVEIS_POR_DIGITOS: dict[int, str] = {
+    2: "divisao",
+    3: "grupo",
+    5: "classe",
+    7: "subclasse",
+}
+
+_CNAE_FORMATOS_MSG = (
+    "Formatos aceitos: seção (1 letra, ex.: 'N'), divisão (2 dígitos, ex.: '81'), "
+    "grupo (3 dígitos, ex.: '812'), classe (5 dígitos, ex.: '8122-2' ou '81222') "
+    "ou subclasse (7 dígitos, ex.: '8122-2/00' ou '8122200')."
+)
+
+
+def _normalizar_codigo_cnae(codigo: str) -> tuple[str, str]:
+    """Normalize CNAE code and infer its hierarchy level.
+
+    Args:
+        codigo: Raw CNAE code (e.g. "N", "81", "812", "8122-2", "6201-5/01").
+
+    Returns:
+        Tuple ``(nivel, codigo_normalizado)``.
+
+    Raises:
+        ValueError: If code is empty or does not match a valid CNAE format.
+    """
+    stripped = codigo.strip()
+    if not stripped:
+        raise ValueError(f"Código CNAE não pode ser vazio. {_CNAE_FORMATOS_MSG}")
+
+    if len(stripped) == 1 and stripped.isascii() and stripped.isalpha():
+        return ("secao", stripped.upper())
+
+    clean = re.sub(r"[\s.\-/]", "", stripped)
+    if not clean.isdigit():
+        raise ValueError(f"Código CNAE inválido: '{codigo}'. {_CNAE_FORMATOS_MSG}")
+
+    nivel = _CNAE_NIVEIS_POR_DIGITOS.get(len(clean))
+    if nivel is None:
+        raise ValueError(f"Código CNAE inválido: '{codigo}'. {_CNAE_FORMATOS_MSG}")
+
+    return (nivel, clean)
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _clean_str_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def _parse_cnae_response(
+    data: dict[str, Any],
+    *,
+    nivel: str,
+    fallback_id: str,
+) -> CnaeSubclasse:
+    classe: dict[str, Any] = {}
+    grupo: dict[str, Any] = {}
+    divisao: dict[str, Any] = {}
+    secao: dict[str, Any] = {}
+
+    if nivel == "subclasse":
+        classe = _as_dict(data.get("classe"))
+        grupo = _as_dict(classe.get("grupo"))
+        divisao = _as_dict(grupo.get("divisao"))
+        secao = _as_dict(divisao.get("secao"))
+    elif nivel == "classe":
+        grupo = _as_dict(data.get("grupo"))
+        divisao = _as_dict(grupo.get("divisao"))
+        secao = _as_dict(divisao.get("secao"))
+    elif nivel == "grupo":
+        divisao = _as_dict(data.get("divisao"))
+        secao = _as_dict(divisao.get("secao"))
+    elif nivel == "divisao":
+        secao = _as_dict(data.get("secao"))
+
+    return CnaeSubclasse(
+        id=str(data.get("id") or fallback_id),
+        descricao=str(data.get("descricao") or ""),
+        nivel=nivel,
+        classe_id=str(classe.get("id") or ""),
+        classe_descricao=str(classe.get("descricao") or ""),
+        grupo_id=str(grupo.get("id") or ""),
+        grupo_descricao=str(grupo.get("descricao") or ""),
+        divisao_id=str(divisao.get("id") or ""),
+        divisao_descricao=str(divisao.get("descricao") or ""),
+        secao_id=str(secao.get("id") or ""),
+        secao_descricao=str(secao.get("descricao") or ""),
+        atividades=_clean_str_list(data.get("atividades")),
+        observacoes=_clean_str_list(data.get("observacoes")),
+    )
+
+
+async def buscar_cnae(codigo: str) -> CnaeSubclasse | None:
+    """Fetch CNAE entry at any hierarchy level (seção, divisão, grupo, classe, subclasse).
+
+    API: GET /v2/cnae/{secoes|divisoes|grupos|classes|subclasses}/{codigo}
+
+    Args:
+        codigo: CNAE code in any format (e.g. "N", "81", "812", "8122-2", "6201-5/01").
+
+    Returns:
+        Parsed ``CnaeSubclasse`` with parent hierarchy, or ``None`` if not found.
+
+    Raises:
+        ValueError: If ``codigo`` does not match a valid CNAE format.
+    """
+    nivel, norm_codigo = _normalizar_codigo_cnae(codigo)
+    endpoint = _CNAE_ENDPOINTS[nivel]
+    data: Any = await http_get(f"{CNAE_URL}/{endpoint}/{norm_codigo}")
+    if not isinstance(data, dict) or not data:
+        return None
+    return _parse_cnae_response(data, nivel=nivel, fallback_id=norm_codigo)
+
+
+async def buscar_cnae_subclasse(codigo: str) -> CnaeSubclasse | None:
     """Fetch CNAE subclass details with full hierarchy.
 
     API: GET /v2/cnae/subclasses/{codigo}
 
     Args:
-        codigo: CNAE code (e.g. "9430800", "6201501").
+        codigo: CNAE subclass code (e.g. "9430800", "6201501", "6201-5/01").
+
+    Returns:
+        Parsed ``CnaeSubclasse`` or ``None`` when the API returns an empty response.
     """
-    data: dict[str, Any] = await http_get(f"{CNAE_URL}/subclasses/{codigo}")
-
-    classe = data.get("classe", {})
-    grupo = classe.get("grupo", {})
-    divisao = grupo.get("divisao", {})
-    secao = divisao.get("secao", {})
-
-    return CnaeSubclasse(
-        id=data.get("id", codigo),
-        descricao=data.get("descricao", ""),
-        classe_id=classe.get("id", ""),
-        classe_descricao=classe.get("descricao", ""),
-        grupo_id=grupo.get("id", ""),
-        grupo_descricao=grupo.get("descricao", ""),
-        divisao_id=divisao.get("id", ""),
-        divisao_descricao=divisao.get("descricao", ""),
-        secao_id=secao.get("id", ""),
-        secao_descricao=secao.get("descricao", ""),
-        atividades=[a.strip() for a in data.get("atividades", [])],
-    )
+    norm = re.sub(r"[\s.\-/]", "", codigo)
+    if not norm:
+        return None
+    data: Any = await http_get(f"{CNAE_URL}/subclasses/{norm}")
+    if not isinstance(data, dict) or not data:
+        return None
+    return _parse_cnae_response(data, nivel="subclasse", fallback_id=norm)
 
 
 async def listar_cnae_secoes() -> list[CnaeSecao]:
