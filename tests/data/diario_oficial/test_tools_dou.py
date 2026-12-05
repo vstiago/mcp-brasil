@@ -9,6 +9,7 @@ import pytest
 
 from mcp_brasil.data.diario_oficial import tools_dou
 from mcp_brasil.data.diario_oficial.schemas import PublicacaoDOU, ResultadoDOU
+from mcp_brasil.exceptions import HttpClientError
 
 CLIENT_MODULE = "mcp_brasil.data.diario_oficial.client_dou"
 
@@ -88,6 +89,19 @@ class TestDouBuscar:
         assert "pagina=1" in result
         assert "50" in result
 
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{CLIENT_MODULE}.buscar_dou",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 404 from DOU"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 404"),
+        ):
+            await tools_dou.dou_buscar("portaria", ctx)
+
 
 # ---------------------------------------------------------------------------
 # dou_ler_publicacao
@@ -120,6 +134,19 @@ class TestDouLerPublicacao:
         ):
             result = await tools_dou.dou_ler_publicacao("nao-existe", ctx)
         assert "não encontrada" in result
+
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{CLIENT_MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 404 from DOU article"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 404"),
+        ):
+            await tools_dou.dou_ler_publicacao("portaria-123", ctx)
 
 
 # ---------------------------------------------------------------------------
@@ -159,6 +186,19 @@ class TestDouEdicaoDoDia:
             result = await tools_dou.dou_edicao_do_dia("2024-12-25", ctx)
         assert "Nenhuma publicação" in result
 
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{CLIENT_MODULE}.buscar_dou",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 500 from DOU"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await tools_dou.dou_edicao_do_dia("2024-01-15", ctx)
+
 
 # ---------------------------------------------------------------------------
 # dou_buscar_por_orgao
@@ -191,6 +231,19 @@ class TestDouBuscarPorOrgao:
         ):
             result = await tools_dou.dou_buscar_por_orgao("Órgão X", ctx)
         assert "Nenhuma publicação" in result
+
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{CLIENT_MODULE}.buscar_dou",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("Request failed"),
+            ),
+            pytest.raises(HttpClientError, match="Request failed"),
+        ):
+            await tools_dou.dou_buscar_por_orgao("ANVISA", ctx)
 
 
 # ---------------------------------------------------------------------------
@@ -243,3 +296,16 @@ class TestDouBuscarAvancado:
         assert call_kwargs["periodo"] == "PERSONALIZADO"
         assert call_kwargs["data_inicio"] == "2024-01-01"
         assert call_kwargs["data_fim"] == "2024-06-30"
+
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{CLIENT_MODULE}.buscar_dou",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 403 from DOU"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 403"),
+        ):
+            await tools_dou.dou_buscar_avancado(ctx, termo="teste")

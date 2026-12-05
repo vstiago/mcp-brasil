@@ -9,11 +9,9 @@ Endpoints:
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from mcp_brasil._shared.http_client import http_get
-from mcp_brasil.exceptions import HttpClientError
 
 from .constants import CITIES_URL, DEFAULT_PAGE_SIZE, GAZETTES_URL
 from .schemas import (
@@ -21,8 +19,6 @@ from .schemas import (
     DiarioOficial,
     DiarioResultado,
 )
-
-logger = logging.getLogger(__name__)
 
 
 async def buscar_diarios(
@@ -65,11 +61,7 @@ async def buscar_diarios(
     if sort_by != "relevance":
         params["sort_by"] = sort_by
 
-    try:
-        data: dict[str, Any] = await http_get(GAZETTES_URL, params=params)
-    except HttpClientError as exc:
-        logger.warning("Querido Diário API error for '%s': %s", querystring, exc)
-        return DiarioResultado(total_gazettes=0, gazettes=[])
+    data: dict[str, Any] = await http_get(GAZETTES_URL, params=params)
 
     if not data or not isinstance(data, dict):
         return DiarioResultado(total_gazettes=0, gazettes=[])
@@ -93,11 +85,7 @@ def _extract_cities(data: Any) -> list[dict[str, Any]]:
 
 async def buscar_cidades(nome_cidade: str) -> list[CidadeQueridoDiario]:
     """Search cities available in Querido Diário by name."""
-    try:
-        data = await http_get(CITIES_URL, params={"city_name": nome_cidade})
-    except (HttpClientError, Exception) as exc:
-        logger.warning("Querido Diário API error searching cities '%s': %s", nome_cidade, exc)
-        return []
+    data = await http_get(CITIES_URL, params={"city_name": nome_cidade})
 
     items = _extract_cities(data)
     return [CidadeQueridoDiario(**c) for c in items]
@@ -105,11 +93,7 @@ async def buscar_cidades(nome_cidade: str) -> list[CidadeQueridoDiario]:
 
 async def listar_cidades() -> list[CidadeQueridoDiario]:
     """List all cities available in Querido Diário."""
-    try:
-        data = await http_get(CITIES_URL)
-    except (HttpClientError, Exception) as exc:
-        logger.warning("Querido Diário API error listing cities: %s", exc)
-        return []
+    data = await http_get(CITIES_URL)
 
     items = _extract_cities(data)
     return [CidadeQueridoDiario(**c) for c in items]

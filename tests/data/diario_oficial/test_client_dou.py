@@ -1,6 +1,7 @@
 """Tests for the DOU (federal) HTTP client."""
 
 import json
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -8,6 +9,7 @@ import respx
 
 from mcp_brasil.data.diario_oficial import client_dou
 from mcp_brasil.data.diario_oficial.constants import DOU_ARTICLE_URL, DOU_SEARCH_URL
+from mcp_brasil.exceptions import HttpClientError
 
 
 def _mock_search_response(total: int = 1, items: list | None = None) -> dict:
@@ -158,6 +160,28 @@ class TestBuscarDou:
         assert result.total == 0
         assert result.publicacoes == []
 
+    @pytest.mark.asyncio
+    @respx.mock
+    @pytest.mark.parametrize("status", [403, 404, 500])
+    async def test_http_error_raises_instead_of_empty(self, status: int) -> None:
+        respx.get(DOU_SEARCH_URL).mock(return_value=httpx.Response(status, text="error"))
+        with pytest.raises(HttpClientError, match=f"HTTP {status} from "):
+            await client_dou.buscar_dou(termo="portaria")
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_connect_error_raises(self) -> None:
+        respx.get(DOU_SEARCH_URL).mock(side_effect=httpx.ConnectError("refused"))
+        with pytest.raises(HttpClientError, match=f"Request to {DOU_SEARCH_URL} failed"):
+            await client_dou.buscar_dou(termo="portaria")
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_timeout_error_raises(self) -> None:
+        respx.get(DOU_SEARCH_URL).mock(side_effect=httpx.ReadTimeout("timeout"))
+        with pytest.raises(HttpClientError, match=f"Request to {DOU_SEARCH_URL} failed"):
+            await client_dou.buscar_dou(termo="portaria")
+
 
 # ---------------------------------------------------------------------------
 # ler_publicacao_dou
@@ -191,8 +215,20 @@ class TestLerPublicacaoDou:
 
     @pytest.mark.asyncio
     @respx.mock
-    async def test_returns_none_on_error(self) -> None:
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_raises_on_client_http_error(self, status: int) -> None:
         url = f"{DOU_ARTICLE_URL}/nao-existe"
-        respx.get(url).mock(return_value=httpx.Response(404, json={}))
-        result = await client_dou.ler_publicacao_dou("nao-existe")
-        assert result is None
+        respx.get(url).mock(return_value=httpx.Response(status, json={}))
+        with pytest.raises(HttpClientError, match=f"HTTP {status}"):
+            await client_dou.ler_publicacao_dou("nao-existe")
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_server_error(self) -> None:
+        url = f"{DOU_ARTICLE_URL}/nao-existe"
+        respx.get(url).mock(return_value=httpx.Response(500, text="Server Error"))
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await client_dou.ler_publicacao_dou("nao-existe")

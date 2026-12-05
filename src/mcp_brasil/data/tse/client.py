@@ -9,8 +9,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import httpx
+
 from mcp_brasil._shared.http_client import http_get
 from mcp_brasil._shared.rate_limiter import RateLimiter
+from mcp_brasil.exceptions import HttpClientError
 
 from .constants import (
     CANDIDATURA_URL,
@@ -378,6 +381,14 @@ def _parse_resultado_regiao(data: dict[str, Any]) -> ResultadoRegiao:
     )
 
 
+def _is_http_404(exc: HttpClientError) -> bool:
+    """Return True when HttpClientError represents an HTTP 404 response."""
+    return (
+        isinstance(exc.__cause__, httpx.HTTPStatusError)
+        and exc.__cause__.response.status_code == 404
+    ) or str(exc).startswith("HTTP 404 ")
+
+
 async def resultado_simplificado(
     ano: int, cargo: str, uf: str = "br", turno: int = 1
 ) -> ResultadoRegiao | None:
@@ -403,9 +414,11 @@ async def resultado_simplificado(
 
     try:
         data = await _get(url)
-    except Exception:
-        logger.warning("CDN resultado indisponível: %s", url)
-        return None
+    except HttpClientError as exc:
+        if _is_http_404(exc):
+            logger.warning("CDN resultado indisponível (404): %s", url)
+            return None
+        raise
 
     if not isinstance(data, dict) or "cand" not in data:
         return None
@@ -424,7 +437,7 @@ async def resultado_todos_estados(ano: int, cargo: str, turno: int = 1) -> list[
         turno: Turno.
 
     Returns:
-        Lista de ResultadoRegiao, um por UF (ignora falhas silenciosamente).
+        Lista de ResultadoRegiao, um por UF disponível (ignora HTTP 404).
     """
     import asyncio
 
@@ -449,11 +462,7 @@ async def listar_municipios_eleitorais(
     ciclo, padded, unpadded = _resolve_eleicao_any(ano, turno)
     url = f"{RESULTADOS_CDN_BASE}/{ciclo}/{unpadded}/config/mun-e{padded}-cm.json"
 
-    try:
-        data = await _get(url)
-    except Exception:
-        logger.warning("CDN config municípios indisponível: %s", url)
-        return []
+    data = await _get(url)
 
     if not isinstance(data, dict):
         return []
@@ -612,9 +621,11 @@ async def resultado_municipio(
 
     try:
         data = await _get(url)
-    except Exception:
-        logger.warning("CDN resultado município indisponível: %s", url)
-        return None
+    except HttpClientError as exc:
+        if _is_http_404(exc):
+            logger.warning("CDN resultado município indisponível (404): %s", url)
+            return None
+        raise
 
     if not isinstance(data, dict):
         return None

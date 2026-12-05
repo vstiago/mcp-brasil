@@ -9,8 +9,16 @@ import pytest
 
 from mcp_brasil.data.jurisprudencia import tools
 from mcp_brasil.data.jurisprudencia.schemas import Jurisprudencia, RepercussaoGeral, Sumula
+from mcp_brasil.exceptions import HttpClientError
 
 MODULE = "mcp_brasil.data.jurisprudencia.client"
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter() -> None:
+    from mcp_brasil.data.jurisprudencia import client
+
+    client._rate_limiter._timestamps.clear()
 
 
 class TestBuscarJurisprudenciaSTF:
@@ -38,6 +46,18 @@ class TestBuscarJurisprudenciaSTF:
             result = await tools.buscar_jurisprudencia_stf("inexistente")
         assert "Nenhum acórdão" in result
 
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 404 from STF"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 404"),
+        ):
+            await tools.buscar_jurisprudencia_stf("habeas corpus")
+
 
 class TestBuscarJurisprudenciaSTJ:
     @pytest.mark.asyncio
@@ -63,6 +83,18 @@ class TestBuscarJurisprudenciaSTJ:
             result = await tools.buscar_jurisprudencia_stj("xyzabc")
         assert "Nenhum acórdão" in result
 
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 500 from STJ"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await tools.buscar_jurisprudencia_stj("consumidor")
+
 
 class TestBuscarJurisprudenciaTST:
     @pytest.mark.asyncio
@@ -81,6 +113,18 @@ class TestBuscarJurisprudenciaTST:
             result = await tools.buscar_jurisprudencia_tst("horas extras")
         assert "Min. Beltrano" in result
         assert "RR 456789" in result
+
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 404 from TST"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 404"),
+        ):
+            await tools.buscar_jurisprudencia_tst("horas extras")
 
 
 class TestBuscarSumulas:
@@ -109,6 +153,18 @@ class TestBuscarSumulas:
     async def test_unsupported_tribunal(self) -> None:
         result = await tools.buscar_sumulas("trt1")
         assert "disponível apenas" in result
+
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 403 from STF"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 403"),
+        ):
+            await tools.buscar_sumulas("stf", "mandado")
 
 
 class TestBuscarRepercussaoGeral:
@@ -142,6 +198,18 @@ class TestBuscarRepercussaoGeral:
             result = await tools.buscar_repercussao_geral(query="inexistente")
         assert "Nenhum tema" in result
 
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 404 from STF"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 404"),
+        ):
+            await tools.buscar_repercussao_geral(query="ICMS")
+
 
 class TestBuscarInformativos:
     @pytest.mark.asyncio
@@ -165,3 +233,16 @@ class TestBuscarInformativos:
     async def test_unsupported_tribunal(self) -> None:
         result = await tools.buscar_informativos("trf1")
         assert "não suportado" in result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tribunal", ["stf", "stj", "tst"])
+    async def test_propagates_http_client_error(self, tribunal: str) -> None:
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("Request failed"),
+            ),
+            pytest.raises(HttpClientError, match="Request failed"),
+        ):
+            await tools.buscar_informativos(tribunal, "direito")

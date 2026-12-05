@@ -1,5 +1,7 @@
 """Tests for the TSE HTTP client."""
 
+from unittest.mock import patch
+
 import httpx
 import pytest
 import respx
@@ -11,6 +13,13 @@ from mcp_brasil.data.tse.constants import (
     PRESTADOR_URL,
     RESULTADOS_CDN_BASE,
 )
+from mcp_brasil.exceptions import HttpClientError
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter() -> None:
+    """Reset sliding-window rate limiter between tests to prevent 60s sleeps."""
+    client._rate_limiter._timestamps.clear()
 
 
 class TestAnosEleitorais:
@@ -505,6 +514,52 @@ class TestResultadoSimplificado:
         assert result is not None
         assert result.uf == "BR"
 
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_403(self) -> None:
+        url = f"{RESULTADOS_CDN_BASE}/ele2022/544/dados-simplificados/sp/sp-c0001-e000544-r.json"
+        respx.get(url).mock(return_value=httpx.Response(403, text="Forbidden"))
+        with pytest.raises(HttpClientError, match="HTTP 403"):
+            await client.resultado_simplificado(2022, "presidente", "sp", 1)
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_500(self) -> None:
+        url = f"{RESULTADOS_CDN_BASE}/ele2022/544/dados-simplificados/sp/sp-c0001-e000544-r.json"
+        respx.get(url).mock(return_value=httpx.Response(500, text="Server Error"))
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await client.resultado_simplificado(2022, "presidente", "sp", 1)
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_connect_error(self) -> None:
+        url = f"{RESULTADOS_CDN_BASE}/ele2022/544/dados-simplificados/sp/sp-c0001-e000544-r.json"
+        respx.get(url).mock(side_effect=httpx.ConnectError("Connection refused"))
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="failed after"),
+        ):
+            await client.resultado_simplificado(2022, "presidente", "sp", 1)
+
+    def test_is_http_404_helper(self) -> None:
+        req = httpx.Request("GET", "https://example.com/404")
+        resp_404 = httpx.Response(404, request=req)
+        cause_404 = httpx.HTTPStatusError("404", request=req, response=resp_404)
+        err_with_cause = HttpClientError("wrapped")
+        err_with_cause.__cause__ = cause_404
+        assert client._is_http_404(err_with_cause) is True
+        assert client._is_http_404(HttpClientError("HTTP 404 from https://example.com")) is True
+        assert (
+            client._is_http_404(HttpClientError("HTTP 500 from https://example.com/404")) is False
+        )
+        assert (
+            client._is_http_404(HttpClientError("Request to https://example.com/404 failed"))
+            is False
+        )
+
 
 class TestResultadoTodosEstados:
     @pytest.mark.asyncio
@@ -530,6 +585,37 @@ class TestResultadoTodosEstados:
         ufs = {r.uf for r in result}
         assert "SP" in ufs
         assert "RJ" in ufs
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_non_404_error(self) -> None:
+        sp_url = (
+            f"{RESULTADOS_CDN_BASE}/ele2022/544/dados-simplificados/sp/sp-c0001-e000544-r.json"
+        )
+        rj_url = (
+            f"{RESULTADOS_CDN_BASE}/ele2022/544/dados-simplificados/rj/rj-c0001-e000544-r.json"
+        )
+        respx.get(sp_url).mock(
+            return_value=httpx.Response(200, json={**CDN_RESULT_JSON, "cdabr": "SP"})
+        )
+        respx.get(rj_url).mock(return_value=httpx.Response(403, text="Forbidden"))
+        respx.get(url__regex=r".*/dados-simplificados/(?!sp|rj).*").mock(
+            return_value=httpx.Response(404)
+        )
+        with pytest.raises(HttpClientError, match="HTTP 403"):
+            await client.resultado_todos_estados(2022, "presidente", 1)
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_500_across_states(self) -> None:
+        respx.get(url__regex=r".*/dados-simplificados/.*").mock(
+            return_value=httpx.Response(500, text="Server Error")
+        )
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await client.resultado_todos_estados(2022, "presidente", 1)
 
 
 # --- Município (CDN formato unificado -u.json) ---
@@ -728,11 +814,34 @@ class TestListarMunicipiosEleitorais:
 
     @pytest.mark.asyncio
     @respx.mock
-    async def test_returns_empty_on_404(self) -> None:
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_raises_on_client_error(self, status: int) -> None:
         url = f"{RESULTADOS_CDN_BASE}/ele2024/619/config/mun-e000619-cm.json"
-        respx.get(url).mock(return_value=httpx.Response(404))
-        result = await client.listar_municipios_eleitorais(2024, "SP", 1)
-        assert result == []
+        respx.get(url).mock(return_value=httpx.Response(status, text="Error"))
+        with pytest.raises(HttpClientError, match=f"HTTP {status}"):
+            await client.listar_municipios_eleitorais(2024, "SP", 1)
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_server_error(self) -> None:
+        url = f"{RESULTADOS_CDN_BASE}/ele2024/619/config/mun-e000619-cm.json"
+        respx.get(url).mock(return_value=httpx.Response(500, text="Server Error"))
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await client.listar_municipios_eleitorais(2024, "SP", 1)
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_connect_error(self) -> None:
+        url = f"{RESULTADOS_CDN_BASE}/ele2024/619/config/mun-e000619-cm.json"
+        respx.get(url).mock(side_effect=httpx.ConnectError("Connection refused"))
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="failed after"),
+        ):
+            await client.listar_municipios_eleitorais(2024, "SP", 1)
 
 
 class TestResultadoMunicipio:
@@ -802,3 +911,32 @@ class TestResultadoMunicipio:
         respx.get(url).mock(return_value=httpx.Response(404))
         result = await client.resultado_municipio(2024, "prefeito", "SP", "99999", 1)
         assert result is None
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_403(self) -> None:
+        url = f"{RESULTADOS_CDN_BASE}/ele2024/619/dados/sp/sp71072-c0011-e000619-u.json"
+        respx.get(url).mock(return_value=httpx.Response(403, text="Forbidden"))
+        with pytest.raises(HttpClientError, match="HTTP 403"):
+            await client.resultado_municipio(2024, "prefeito", "SP", "71072", 1)
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_500(self) -> None:
+        url = f"{RESULTADOS_CDN_BASE}/ele2024/619/dados/sp/sp71072-c0011-e000619-u.json"
+        respx.get(url).mock(return_value=httpx.Response(500, text="Server Error"))
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await client.resultado_municipio(2024, "prefeito", "SP", "71072", 1)
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_2022_enrichment_non_404_error_raises(self) -> None:
+        v_url = f"{RESULTADOS_CDN_BASE}/ele2022/544/dados/sp/sp71072-c0001-e000544-v.json"
+        respx.get(v_url).mock(return_value=httpx.Response(200, json=CDN_VOTOS_JSON))
+        r_url = f"{RESULTADOS_CDN_BASE}/ele2022/544/dados-simplificados/sp/sp-c0001-e000544-r.json"
+        respx.get(r_url).mock(return_value=httpx.Response(403, text="Forbidden"))
+        with pytest.raises(HttpClientError, match="HTTP 403"):
+            await client.resultado_municipio(2022, "presidente", "SP", "71072", 1)

@@ -1,11 +1,14 @@
 """Tests for the Diário Oficial HTTP client."""
 
+from unittest.mock import patch
+
 import httpx
 import pytest
 import respx
 
 from mcp_brasil.data.diario_oficial import client
 from mcp_brasil.data.diario_oficial.constants import CITIES_URL, GAZETTES_URL
+from mcp_brasil.exceptions import HttpClientError
 
 # ---------------------------------------------------------------------------
 # buscar_diarios
@@ -168,6 +171,34 @@ class TestBuscarDiarios:
         assert g.themes == ["saúde"]
         assert g.subthemes == ["vacinação"]
 
+    @pytest.mark.asyncio
+    @respx.mock
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_client_http_error_raises(self, status: int) -> None:
+        respx.get(GAZETTES_URL).mock(return_value=httpx.Response(status, text="Error"))
+        with pytest.raises(HttpClientError, match=f"HTTP {status}"):
+            await client.buscar_diarios(querystring="teste")
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_server_error_raises(self) -> None:
+        respx.get(GAZETTES_URL).mock(return_value=httpx.Response(500, text="Server Error"))
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await client.buscar_diarios(querystring="teste")
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_connect_error_raises(self) -> None:
+        respx.get(GAZETTES_URL).mock(side_effect=httpx.ConnectError("Connection refused"))
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="failed after"),
+        ):
+            await client.buscar_diarios(querystring="teste")
+
 
 # ---------------------------------------------------------------------------
 # buscar_cidades
@@ -218,6 +249,23 @@ class TestBuscarCidades:
         result = await client.buscar_cidades("Inexistente")
         assert result == []
 
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_http_error_raises(self) -> None:
+        respx.get(CITIES_URL).mock(return_value=httpx.Response(404, text="Not Found"))
+        with pytest.raises(HttpClientError, match="HTTP 404"):
+            await client.buscar_cidades("Campinas")
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_connect_error_raises(self) -> None:
+        respx.get(CITIES_URL).mock(side_effect=httpx.ConnectError("DNS failure"))
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="failed after"),
+        ):
+            await client.buscar_cidades("Campinas")
+
 
 # ---------------------------------------------------------------------------
 # listar_cidades
@@ -251,3 +299,13 @@ class TestListarCidades:
         respx.get(CITIES_URL).mock(return_value=httpx.Response(200, json=[]))
         result = await client.listar_cidades()
         assert result == []
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_server_error_raises(self) -> None:
+        respx.get(CITIES_URL).mock(return_value=httpx.Response(503, text="Unavailable"))
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="HTTP 503"),
+        ):
+            await client.listar_cidades()

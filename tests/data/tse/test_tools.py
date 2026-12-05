@@ -19,6 +19,7 @@ from mcp_brasil.data.tse.schemas import (
     ResultadoCDN,
     ResultadoRegiao,
 )
+from mcp_brasil.exceptions import HttpClientError
 
 MODULE = "mcp_brasil.data.tse.client"
 
@@ -585,3 +586,124 @@ class TestResultadoPorMunicipio:
         ):
             result = await tools.resultado_por_municipio(1990, "prefeito", "SP", "71072", ctx)
         assert "não mapeada" in result
+
+
+class TestErrorPropagation:
+    @pytest.fixture(autouse=True)
+    def _reset_rate_limiter(self) -> None:
+        from mcp_brasil.data.tse import client
+
+        client._rate_limiter._timestamps.clear()
+
+    @pytest.mark.asyncio
+    async def test_anos_eleitorais_propagates_error(self) -> None:
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 500 from TSE"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await tools.anos_eleitorais()
+
+    @pytest.mark.asyncio
+    async def test_listar_eleicoes_propagates_error(self) -> None:
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("Request failed"),
+            ),
+            pytest.raises(HttpClientError, match="Request failed"),
+        ):
+            await tools.listar_eleicoes()
+
+    @pytest.mark.asyncio
+    async def test_listar_municipios_eleitorais_propagates_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 404 from TSE CDN"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 404"),
+        ):
+            await tools.listar_municipios_eleitorais(2024, "SP", ctx)
+
+    @pytest.mark.asyncio
+    async def test_resultado_nacional_propagates_non_404_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 503 from TSE CDN"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 503"),
+        ):
+            await tools.resultado_nacional(2022, "presidente", ctx)
+
+    @pytest.mark.asyncio
+    async def test_resultado_nacional_returns_not_found_on_404(self) -> None:
+        ctx = _mock_ctx()
+        with patch(
+            f"{MODULE}.http_get",
+            new_callable=AsyncMock,
+            side_effect=HttpClientError("HTTP 404 from TSE CDN: Not Found"),
+        ):
+            result = await tools.resultado_nacional(2022, "presidente", ctx)
+        assert "não encontrado" in result.lower()
+
+    @pytest.mark.asyncio
+    async def test_resultado_por_estado_propagates_non_404_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 403 from TSE CDN"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 403"),
+        ):
+            await tools.resultado_por_estado(2022, "presidente", "SP", ctx)
+
+    @pytest.mark.asyncio
+    async def test_mapa_resultado_estados_propagates_non_404_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("ConnectError"),
+            ),
+            pytest.raises(HttpClientError, match="ConnectError"),
+        ):
+            await tools.mapa_resultado_estados(2022, "presidente", ctx)
+
+    @pytest.mark.asyncio
+    async def test_resultado_por_municipio_propagates_non_404_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 500 from TSE CDN"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await tools.resultado_por_municipio(2024, "prefeito", "SP", "71072", ctx)
+
+    @pytest.mark.asyncio
+    async def test_apuracao_status_propagates_non_404_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 500 from TSE CDN"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await tools.apuracao_status(2022, "presidente", ctx)

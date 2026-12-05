@@ -7,6 +7,7 @@ from fastmcp import Client
 
 from mcp_brasil.data.jurisprudencia.schemas import Jurisprudencia
 from mcp_brasil.data.jurisprudencia.server import mcp
+from mcp_brasil.exceptions import HttpClientError
 
 CLIENT_MODULE = "mcp_brasil.data.jurisprudencia.client"
 
@@ -81,3 +82,21 @@ class TestToolExecution:
                     {"query": "teste"},
                 )
                 assert "Teste E2E STF" in result.data
+
+    @pytest.mark.asyncio
+    async def test_buscar_stf_http_error_surfaces_as_tool_error(self) -> None:
+        with patch(
+            f"{CLIENT_MODULE}.http_get",
+            new_callable=AsyncMock,
+            side_effect=HttpClientError("HTTP 404 from https://jurisprudencia.stf.jus.br"),
+        ):
+            async with Client(mcp) as c:
+                result = await c.call_tool(
+                    "buscar_jurisprudencia_stf",
+                    {"query": "habeas corpus"},
+                    raise_on_error=False,
+                )
+        assert result.is_error is True
+        text = str(result.content)
+        assert "HTTP 404" in text
+        assert "Nenhum acórdão" not in text

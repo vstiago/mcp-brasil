@@ -16,6 +16,7 @@ from mcp_brasil.data.diario_oficial.schemas import (
     PublicacaoDOU,
     ResultadoDOU,
 )
+from mcp_brasil.exceptions import HttpClientError
 
 CLIENT_MODULE = "mcp_brasil.data.diario_oficial.client"
 CLIENT_DOU_MODULE = "mcp_brasil.data.diario_oficial.client_dou"
@@ -151,6 +152,19 @@ class TestBuscarDiarios:
         assert call_kwargs["is_exact_search"] is False
         assert call_kwargs["sort_by"] == "descending_date"
 
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{CLIENT_MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 500 from QD"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await tools.buscar_diarios("licitação", ctx)
+
 
 # ---------------------------------------------------------------------------
 # buscar_diarios_regiao
@@ -214,6 +228,19 @@ class TestBuscarDiariosRegiao:
             result = await tools.buscar_diarios_regiao("inexistente", ctx, capitais_apenas=True)
         assert "Nenhum diário encontrado" in result
 
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{CLIENT_MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("Request failed"),
+            ),
+            pytest.raises(HttpClientError, match="Request failed"),
+        ):
+            await tools.buscar_diarios_regiao("licitação", ctx, uf="SP")
+
 
 # ---------------------------------------------------------------------------
 # buscar_cidades
@@ -259,6 +286,19 @@ class TestBuscarCidades:
             result = await tools.buscar_cidades("Inexistente", ctx)
         assert "Nenhuma cidade encontrada" in result
         assert "Inexistente" in result
+
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{CLIENT_MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("ConnectError"),
+            ),
+            pytest.raises(HttpClientError, match="ConnectError"),
+        ):
+            await tools.buscar_cidades("Campinas", ctx)
 
 
 # ---------------------------------------------------------------------------
@@ -315,6 +355,19 @@ class TestListarTerritorios:
             result = await tools.listar_territorios(ctx)
         assert "150 municípios" in result
         assert "Cidade 0" in result
+
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{CLIENT_MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 503"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 503"),
+        ):
+            await tools.listar_territorios(ctx)
 
 
 # ---------------------------------------------------------------------------
@@ -383,6 +436,19 @@ class TestListarDiariosRecentes:
             await tools.listar_diarios_recentes(ctx, "3550308")
         call_kwargs = mock_client.call_args.kwargs
         assert call_kwargs["sort_by"] == "descending_date"
+
+    @pytest.mark.asyncio
+    async def test_propagates_http_client_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{CLIENT_MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 502"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 502"),
+        ):
+            await tools.listar_diarios_recentes(ctx, "3550308")
 
 
 # ---------------------------------------------------------------------------
@@ -487,3 +553,29 @@ class TestBuscarDiarioUnificado:
             result = await tools.buscar_diario_unificado("inexistente", ctx)
         assert "Nenhum resultado no DOU" in result
         assert "Nenhum resultado nos diários municipais" in result
+
+    @pytest.mark.asyncio
+    async def test_propagates_dou_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{CLIENT_DOU_MODULE}.buscar_dou",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 404 from DOU"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 404"),
+        ):
+            await tools.buscar_diario_unificado("teste", ctx, escopo="federal")
+
+    @pytest.mark.asyncio
+    async def test_propagates_qd_error(self) -> None:
+        ctx = _mock_ctx()
+        with (
+            patch(
+                f"{CLIENT_MODULE}.http_get",
+                new_callable=AsyncMock,
+                side_effect=HttpClientError("HTTP 500 from QD"),
+            ),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await tools.buscar_diario_unificado("teste", ctx, escopo="municipal")

@@ -1,11 +1,20 @@
 """Tests for the Jurisprudência HTTP client."""
 
+from unittest.mock import patch
+
 import httpx
 import pytest
 import respx
 
 from mcp_brasil.data.jurisprudencia import client
 from mcp_brasil.data.jurisprudencia.constants import STF_API_BASE, STJ_API_BASE, TST_API_BASE
+from mcp_brasil.exceptions import HttpClientError
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter() -> None:
+    """Keep tests independent of sliding-window rate limits."""
+    client._rate_limiter._timestamps.clear()
 
 
 class TestBuscarSTF:
@@ -44,12 +53,33 @@ class TestBuscarSTF:
 
     @pytest.mark.asyncio
     @respx.mock
-    async def test_handles_error(self) -> None:
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_raises_on_client_error(self, status: int) -> None:
+        respx.get(STF_API_BASE).mock(return_value=httpx.Response(status, text="Error"))
+        with pytest.raises(HttpClientError, match=f"HTTP {status}"):
+            await client.buscar_stf("erro")
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_server_error(self) -> None:
         respx.get(STF_API_BASE).mock(
             return_value=httpx.Response(500, text="Internal Server Error")
         )
-        result = await client.buscar_stf("erro")
-        assert result == []
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await client.buscar_stf("erro")
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_connect_error(self) -> None:
+        respx.get(STF_API_BASE).mock(side_effect=httpx.ConnectError("Connection refused"))
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="failed after"),
+        ):
+            await client.buscar_stf("erro")
 
 
 class TestBuscarSTJ:
@@ -84,6 +114,16 @@ class TestBuscarSTJ:
         result = await client.buscar_stj("inexistente")
         assert result == []
 
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_http_error(self) -> None:
+        respx.get(STJ_API_BASE).mock(return_value=httpx.Response(500, text="Error"))
+        with (
+            patch("mcp_brasil._shared.http_client.asyncio.sleep"),
+            pytest.raises(HttpClientError, match="HTTP 500"),
+        ):
+            await client.buscar_stj("erro")
+
 
 class TestBuscarTST:
     @pytest.mark.asyncio
@@ -110,6 +150,13 @@ class TestBuscarTST:
         assert result[0].tribunal == "TST"
         assert "Horas extras" in (result[0].ementa or "")
 
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_404(self) -> None:
+        respx.get(TST_API_BASE).mock(return_value=httpx.Response(404, text="Not Found"))
+        with pytest.raises(HttpClientError, match="HTTP 404"):
+            await client.buscar_tst("horas extras")
+
 
 class TestBuscarSumulasSTF:
     @pytest.mark.asyncio
@@ -134,6 +181,13 @@ class TestBuscarSumulasSTF:
         assert len(result) == 1
         assert result[0].numero == 11
         assert result[0].vinculante is True
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_http_error(self) -> None:
+        respx.get(STF_API_BASE).mock(return_value=httpx.Response(403, text="Forbidden"))
+        with pytest.raises(HttpClientError, match="HTTP 403"):
+            await client.buscar_sumulas_stf("mandado")
 
 
 class TestBuscarRepercussaoGeral:
@@ -160,6 +214,13 @@ class TestBuscarRepercussaoGeral:
         assert len(result) == 1
         assert result[0].numero_tema == 793
         assert "ICMS" in (result[0].titulo or "")
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_raises_on_http_error(self) -> None:
+        respx.get(STF_API_BASE).mock(return_value=httpx.Response(404, text="Not Found"))
+        with pytest.raises(HttpClientError, match="HTTP 404"):
+            await client.buscar_repercussao_geral(query="ICMS")
 
 
 class TestParserEdgeCases:

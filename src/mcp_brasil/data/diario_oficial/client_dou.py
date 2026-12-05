@@ -15,6 +15,8 @@ import logging
 import re
 from typing import Any
 
+import httpx
+
 from mcp_brasil._shared.http_client import create_client, http_get
 from mcp_brasil.exceptions import HttpClientError
 
@@ -150,9 +152,14 @@ async def buscar_dou(
             response = await client.get(DOU_SEARCH_URL, params=params)
             response.raise_for_status()
             html = response.text
-    except Exception as exc:
+    except httpx.HTTPStatusError as exc:
+        logger.warning("DOU API HTTP %d for '%s': %s", exc.response.status_code, termo, exc)
+        raise HttpClientError(
+            f"HTTP {exc.response.status_code} from {DOU_SEARCH_URL}: {exc.response.text[:200]}"
+        ) from exc
+    except httpx.HTTPError as exc:
         logger.warning("DOU API error for '%s': %s", termo, exc)
-        return ResultadoDOU(total=0, publicacoes=[])
+        raise HttpClientError(f"Request to {DOU_SEARCH_URL} failed: {exc}") from exc
 
     data = _extract_json_from_html(html)
     if not data:
@@ -173,11 +180,7 @@ async def ler_publicacao_dou(url_titulo: str) -> PublicacaoDOU | None:
     """
     url = f"{DOU_ARTICLE_URL}/{url_titulo}"
 
-    try:
-        data: dict[str, Any] = await http_get(url, headers=_DOU_HEADERS)
-    except HttpClientError as exc:
-        logger.warning("DOU article error for '%s': %s", url_titulo, exc)
-        return None
+    data: dict[str, Any] = await http_get(url, headers=_DOU_HEADERS)
 
     if not data or not isinstance(data, dict):
         return None

@@ -5,9 +5,12 @@ These tests verify the full pipeline: server -> tools -> client (mocked HTTP).
 
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
+import respx
 from fastmcp import Client
 
+from mcp_brasil.data.diario_oficial.constants import DOU_SEARCH_URL
 from mcp_brasil.data.diario_oficial.schemas import (
     CidadeQueridoDiario,
     DiarioOficial,
@@ -16,6 +19,7 @@ from mcp_brasil.data.diario_oficial.schemas import (
     ResultadoDOU,
 )
 from mcp_brasil.data.diario_oficial.server import mcp
+from mcp_brasil.exceptions import HttpClientError
 
 CLIENT_MODULE = "mcp_brasil.data.diario_oficial.client"
 CLIENT_DOU_MODULE = "mcp_brasil.data.diario_oficial.client_dou"
@@ -227,3 +231,36 @@ class TestToolExecution:
                 result = await c.call_tool("buscar_cidades", {"nome": "São Paulo"})
                 assert "São Paulo" in result.data
                 assert "3550308" in result.data
+
+    @pytest.mark.asyncio
+    async def test_buscar_cidades_http_error_surfaces_as_tool_error(self) -> None:
+        with patch(
+            f"{CLIENT_MODULE}.http_get",
+            new_callable=AsyncMock,
+            side_effect=HttpClientError("Request to https://api.queridodiario.ok.org.br failed"),
+        ):
+            async with Client(mcp) as c:
+                result = await c.call_tool(
+                    "buscar_cidades",
+                    {"nome": "Campinas"},
+                    raise_on_error=False,
+                )
+        assert result.is_error is True
+        text = str(result.content)
+        assert "failed" in text
+        assert "Nenhuma cidade encontrada" not in text
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_dou_buscar_http_error_surfaces_as_tool_error(self) -> None:
+        respx.get(DOU_SEARCH_URL).mock(return_value=httpx.Response(404, text="Not Found"))
+        async with Client(mcp) as c:
+            result = await c.call_tool(
+                "dou_buscar",
+                {"termo": "portaria"},
+                raise_on_error=False,
+            )
+        assert result.is_error is True
+        text = str(result.content)
+        assert "HTTP 404" in text
+        assert "Nenhuma publicação encontrada" not in text

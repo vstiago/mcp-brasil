@@ -8,7 +8,6 @@ Some may return HTML or have undocumented rate limits.
 
 from __future__ import annotations
 
-import logging
 import re
 from typing import Any
 
@@ -23,8 +22,6 @@ from .constants import (
     TST_API_BASE,
 )
 from .schemas import Jurisprudencia, RepercussaoGeral, Sumula
-
-logger = logging.getLogger(__name__)
 
 _rate_limiter = RateLimiter(max_requests=20, period=60.0)
 
@@ -74,11 +71,7 @@ async def buscar_stf(
         "page": pagina,
         "pageSize": tamanho,
     }
-    try:
-        data = await _get(STF_API_BASE, params=params)
-    except Exception:
-        logger.warning("STF API retornou erro para query: %s", query)
-        return []
+    data = await _get(STF_API_BASE, params=params)
 
     if isinstance(data, dict):
         resultados = data.get("result", [])
@@ -126,11 +119,7 @@ async def buscar_stj(
             }.items()
         },
     }
-    try:
-        data = await _get(STJ_API_BASE, params=params)
-    except Exception:
-        logger.warning("STJ API retornou erro para query: %s", query)
-        return []
+    data = await _get(STJ_API_BASE, params=params)
 
     if isinstance(data, dict):
         documentos = data.get("documentos", [])
@@ -169,11 +158,7 @@ async def buscar_tst(
         "pagina": pagina,
         "tamanho": tamanho,
     }
-    try:
-        data = await _get(TST_API_BASE, params=params)
-    except Exception:
-        logger.warning("TST API retornou erro para query: %s", query)
-        return []
+    data = await _get(TST_API_BASE, params=params)
 
     if isinstance(data, dict):
         documentos = data.get("documentos") or data.get("items", [])
@@ -215,11 +200,7 @@ async def buscar_sumulas_stf(query: str | None = None) -> list[Sumula]:
     }
     if query:
         params["queryString"] = query
-    try:
-        data = await _get(STF_API_BASE, params=params)
-    except Exception:
-        logger.warning("STF Súmulas API retornou erro")
-        return []
+    data = await _get(STF_API_BASE, params=params)
 
     if isinstance(data, dict):
         resultados = data.get("result", [])
@@ -265,11 +246,7 @@ async def buscar_repercussao_geral(
         params["queryString"] = query
     if tema:
         params["tema"] = tema
-    try:
-        data = await _get(STF_API_BASE, params=params)
-    except Exception:
-        logger.warning("STF Repercussão Geral API retornou erro")
-        return []
+    data = await _get(STF_API_BASE, params=params)
 
     if isinstance(data, dict):
         resultados = data.get("result", [])

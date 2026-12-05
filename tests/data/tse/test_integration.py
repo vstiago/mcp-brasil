@@ -6,6 +6,7 @@ import pytest
 from fastmcp import Client
 
 from mcp_brasil.data.tse.server import mcp
+from mcp_brasil.exceptions import HttpClientError
 
 CLIENT_MODULE = "mcp_brasil.data.tse.client"
 
@@ -238,3 +239,55 @@ class TestToolExecution:
                 )
                 assert "CANDIDATO A" in result.data
                 assert "71072" in result.data
+
+    @pytest.mark.asyncio
+    async def test_listar_municipios_http_error_surfaces_as_tool_error(self) -> None:
+        with patch(
+            f"{CLIENT_MODULE}.http_get",
+            new_callable=AsyncMock,
+            side_effect=HttpClientError("HTTP 500 from TSE CDN"),
+        ):
+            async with Client(mcp) as c:
+                result = await c.call_tool(
+                    "listar_municipios_eleitorais",
+                    {"ano": 2024, "uf": "SP"},
+                    raise_on_error=False,
+                )
+        assert result.is_error is True
+        text = str(result.content)
+        assert "HTTP 500" in text
+        assert "Nenhum município encontrado" not in text
+
+    @pytest.mark.asyncio
+    async def test_resultado_nacional_404_still_returns_not_found(self) -> None:
+        with patch(
+            f"{CLIENT_MODULE}.http_get",
+            new_callable=AsyncMock,
+            side_effect=HttpClientError("HTTP 404 from TSE CDN: Not Found"),
+        ):
+            async with Client(mcp) as c:
+                result = await c.call_tool(
+                    "resultado_nacional",
+                    {"ano": 2022, "cargo": "presidente"},
+                    raise_on_error=False,
+                )
+        assert result.is_error is False
+        assert "não encontrado" in result.data.lower()
+
+    @pytest.mark.asyncio
+    async def test_resultado_nacional_500_surfaces_as_tool_error(self) -> None:
+        with patch(
+            f"{CLIENT_MODULE}.http_get",
+            new_callable=AsyncMock,
+            side_effect=HttpClientError("HTTP 500 from TSE CDN"),
+        ):
+            async with Client(mcp) as c:
+                result = await c.call_tool(
+                    "resultado_nacional",
+                    {"ano": 2022, "cargo": "presidente"},
+                    raise_on_error=False,
+                )
+        assert result.is_error is True
+        text = str(result.content)
+        assert "HTTP 500" in text
+        assert "não encontrado" not in text.lower()
